@@ -7,3 +7,6 @@ resources/__pycache__/
 resources/lib/__pycache__/
 
 resources/media/ERTecho_16844536663-Back.png
+
+build/
+plugin.video.ert.gr-*.zip

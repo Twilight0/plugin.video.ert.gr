@@ -8,95 +8,145 @@
     See LICENSES/GPL-3.0-only for more information.
 '''
 
-import json
+import datetime
 import os
+
+import xbmc
+import xbmcaddon
+import xbmcgui
 
 from . import api
 from .constants import TEMPLATES, WIDEVINE_URL
-from tulip import kodi, directory, bookmarks
-from tulip.utils import iteritems
-from urldispatcher import urldispatcher
-
-try:
-    from pickled import FunctionCache
-    _cache = FunctionCache(kodi.cacheDirectory)
-    cache_function = _cache.cache_function
-except Exception:
-    def cache_function(limit, limit_mode=60):
-        def wrap(func):
-            return func
-        return wrap
+from .framework import plugin
+from .language import _
+from .settings import settings
 
 
-def _i18n(num):
+_CATEGORY_LABELS = {
+    'movies': _.MOVIES,
+    'series': _.TV_SERIES,
+    'shows': _.TV_SHOWS,
+    'documentaries': _.DOCUMENTARIES,
+    'sports': _.SPORTS,
+    'news': _.NEWS,
+    'kids': _.FOR_KIDS,
+}
+
+_CATEGORY_IMAGES = {
+    'movies': 'movies.jpg',
+    'series': 'series.jpg',
+    'shows': 'shows.jpg',
+    'documentaries': 'documentaries.jpg',
+    'sports': 'sports.jpg',
+    'news': 'news.jpg',
+    'kids': 'kids.jpg',
+}
+
+_GUEST_TEMPLATE_NAMES = {
+    'movies': 'Movies Guest',
+    'series': 'Series Guest',
+    'shows': 'ShowsGuest',
+    'documentaries': 'Documentaries Guest',
+    'sports': 'Sports Guest',
+    'news': 'News Guest',
+    'kids': 'KidsGuest',
+}
+
+
+def _media(name):
+    addon_path = xbmcaddon.Addon().getAddonInfo('path')
+    return os.path.join(addon_path, 'resources', 'media', name)
+
+
+def _art(image):
+    return {'thumb': image, 'fanart': image}
+
+
+def _vod_image(item, width=400):
+    cid = item.get('contentRef') or item.get('id') or ''
+    kind = 'tvshow' if (item.get('seriesRef') or cid.endswith('_E0')) else 'movie'
+    if not cid:
+        return ''
+    return api.image_url(kind, cid, 'HorizontalPoster', aspect='16x9', width=width)
+
+
+@plugin.before_dispatch
+def _before_dispatch():
+    api.new_session()
+
+
+@plugin.route('')
+def root(**kwargs):
+    folder = plugin.Folder(cacheToDisc=False)
     try:
-        return kodi.i18n(num)
-    except Exception:
-        return str(num)
+        guest_templates = api.guest_templates()
+    except (OSError, RuntimeError, ValueError) as error:
+        xbmc.log(
+            'ERTflix: guest template discovery failed, using current defaults: {0}'.format(
+                error
+            ),
+            xbmc.LOGWARNING,
+        )
+        guest_templates = {}
 
+    folder.add_item(
+        label=_.LIVE,
+        path=plugin.url_for(live),
+        art=_art(_media('channels.jpg')),
+        bookmark=False,
+    )
 
-def _is_greek():
-    try:
-        return 'Greek' in kodi.infoLabel('System.Language')
-    except Exception:
-        return True
-
-
-def _bookmark_cm(item):
-    bookmark = dict((k, v) for k, v in iteritems(item) if k != 'next')
-    bookmark['bookmark'] = item.get('url')
-    return [{'title': 30501, 'query': {'action': 'addBookmark', 'url': json.dumps(bookmark)}}]
-
-
-@urldispatcher.register('root')
-def root():
-    menu = [
-        {'title': _i18n(30001), 'action': 'live', 'image': kodi.addonmedia('channels.jpg'), 'isFolder': 'True'},
-        {'title': _i18n(30049), 'action': 'categories', 'url': TEMPLATES['movies'], 'image': kodi.addonmedia('movies.jpg'), 'isFolder': 'True'},
-        {'title': _i18n(30038), 'action': 'categories', 'url': TEMPLATES['series'], 'image': kodi.addonmedia('series.jpg'), 'isFolder': 'True'},
-        {'title': _i18n(30020), 'action': 'categories', 'url': TEMPLATES['shows'], 'image': kodi.addonmedia('shows.jpg'), 'isFolder': 'True'},
-        {'title': _i18n(30017), 'action': 'categories', 'url': TEMPLATES['documentaries'], 'image': kodi.addonmedia('documentaries.jpg'), 'isFolder': 'True'},
-        {'title': _i18n(30003), 'action': 'categories', 'url': TEMPLATES['sports'], 'image': kodi.addonmedia('sports.jpg'), 'isFolder': 'True'},
-        {'title': _i18n(30004), 'action': 'categories', 'url': TEMPLATES['news'], 'image': kodi.addonmedia('news.jpg'), 'isFolder': 'True'},
-        {'title': _i18n(30060), 'action': 'categories', 'url': TEMPLATES['kids'], 'image': kodi.addonmedia('kids.jpg'), 'isFolder': 'True'},
-        {'title': _i18n(30013), 'action': 'search', 'image': kodi.addonmedia('search.jpg'), 'isFolder': 'True'},
-        {'title': _i18n(30012), 'action': 'bookmarks', 'image': kodi.addonmedia('bookmarks.jpg'), 'isFolder': 'True'},
-    ]
-
-    if kodi.setting('settings_boolean') == 'true':
-        menu.append({'title': _i18n(30044), 'action': 'settings', 'image': kodi.addonmedia('settings.jpg'), 'isFolder': 'False', 'isPlayable': 'False'})
-
-    if kodi.setting('show_exit') == 'true':
-        menu.append({'title': _i18n(30048), 'action': 'exit_kodi', 'image': kodi.addonmedia('exit.jpg'), 'isFolder': 'False', 'isPlayable': 'False'})
-
-    for item in menu:
-        item.update({'cm': [{'title': 30036, 'query': {'action': 'clear_cache'}}, {'title': 30039, 'query': {'action': 'settings'}}]})
-
-    directory.builder(menu, content='videos')
-
-
-@urldispatcher.register('bookmarks')
-def bookmarks_list():
-    self_list = bookmarks.get() or []
-
-    if not self_list:
-        directory.builder([{'title': _i18n(30058), 'action': None}], content='videos')
-        return
-
-    for i in self_list:
-        bookmark = dict((k, v) for k, v in iteritems(i) if k != 'next')
-        bookmark['delbookmark'] = i['url']
-        i.update({'cm': [{'title': 30502, 'query': {'action': 'deleteBookmark', 'url': json.dumps(bookmark)}}]})
-
-    if kodi.setting('bookmarks_clear_boolean') == 'true':
-        self_list.insert(
-            0, {'title': _i18n(30059), 'action': 'clear_bookmarks', 'isFolder': 'False', 'isPlayable': 'False'}
+    for key in ('movies', 'series', 'shows', 'documentaries', 'sports', 'news', 'kids'):
+        template_id = guest_templates.get(
+            _GUEST_TEMPLATE_NAMES[key],
+            TEMPLATES[key],
+        )
+        folder.add_item(
+            label=_CATEGORY_LABELS[key],
+            path=plugin.url_for(
+                categories,
+                template_id=template_id,
+                title=_CATEGORY_LABELS[key],
+            ),
+            art=_art(_media(_CATEGORY_IMAGES[key])),
+            bookmark=False,
         )
 
-    directory.builder(self_list, content='videos')
+    folder.add_item(
+        label=_.SEARCH,
+        path=plugin.url_for(search),
+        art=_art(_media('search.jpg')),
+        bookmark=False,
+    )
+    folder.add_item(
+        label=_.BOOKMARKS,
+        path=plugin.url_for(plugin.ROUTE_BOOKMARKS),
+        art=_art(_media('bookmarks.jpg')),
+        bookmark=False,
+    )
+    folder.add_item(
+        label=_.SETTINGS,
+        path=plugin.url_for(plugin.ROUTE_SETTINGS),
+        art=_art(_media('settings.jpg')),
+        bookmark=False,
+    )
+
+    if settings.SHOW_EXIT.value:
+        folder.add_item(
+            label=_.EXIT,
+            path=plugin.url_for(exit_kodi),
+            art=_art(_media('exit.jpg')),
+            bookmark=False,
+        )
+
+    return folder
 
 
-@cache_function(30, 60)
+@plugin.route()
+def exit_kodi(**kwargs):
+    xbmc.executebuiltin('Quit')
+
+
 def _live_channels():
     data = api.btv_services()
     channels = []
@@ -105,7 +155,7 @@ def _live_channels():
         technical = service.get('technical', {}) or {}
         if 'SmartTV' not in (service.get('deviceType') or technical.get('deviceType') or []):
             continue
-        if (editorial.get('isHidden') in ('true', True)):
+        if editorial.get('isHidden') in ('true', True):
             continue
         if (editorial.get('serviceType') or service.get('serviceType')) == 'radio':
             continue
@@ -128,74 +178,78 @@ def _live_channels():
                 'stcu': stcu_template,
             }
         )
-    # de-duplicate by station, prefer DASH entries
+
     seen = {}
-    for ch in channels:
-        key = ch['station'] or ch['id']
-        if key not in seen or '.mpd' in (ch['url'] or ''):
-            seen[key] = ch
+    for channel in channels:
+        key = channel['station'] or channel['id']
+        if key not in seen or '.mpd' in (channel['url'] or ''):
+            seen[key] = channel
     return list(seen.values())
 
 
-@urldispatcher.register('live')
-def live():
-    self_list = []
-    for ch in _live_channels():
-        self_list.append(
-            {
-                'title': ch['name'],
-                'url': json.dumps({'url': ch['url'], 'drm': ch['drm']}, separators=(',', ':')),
-                'image': api.channel_logo(ch['id']),
-                'fanart': api.channel_logo(ch['id'], width=1280),
-                'plot': ch['plot'] or ch['name'],
-                'action': 'play_live',
-                'isFolder': 'False', 'isPlayable': 'True',
-            }
+@plugin.route()
+def live(**kwargs):
+    folder = plugin.Folder(_.LIVE)
+    for channel in _live_channels():
+        channel_id = channel['id']
+        folder.add_item(
+            label=channel['name'],
+            path=plugin.url_for(
+                play_live,
+                stream_url=channel['url'],
+                drm=channel['drm'],
+                title=channel['name'],
+            ),
+            art={
+                'thumb': api.channel_logo(channel_id),
+                'fanart': api.channel_logo(channel_id, width=1280),
+            },
+            info={'plot': channel['plot'] or channel['name'], 'mediatype': 'video'},
+            playable=True,
         )
-    for i in self_list:
-        i.update({'cm': _bookmark_cm(i)})
-    directory.builder(self_list)
+    return folder
 
 
-@cache_function(60, 60)
-def _template_rails(template_id, lang):
-    data = api.template_summary(template_id)
+def _template_rails(template_id):
     rails = []
-    for rail in data.get('rails', []):
+    for rail in api.template_summary(template_id).get('rails', []):
         props = rail.get('configurationProperties') or {}
         if props.get('instance') == 'ad-banner':
             continue
         title = rail.get('title') or rail.get('name') or rail.get('id')
         if not rail.get('title') and props.get('style') == 'promotion':
-            title = _i18n(30067)
-        rails.append({'title': title, 'template': template_id, 'rail': rail.get('id')})
+            title = _.FEATURED
+        rails.append({'title': title, 'id': rail.get('id')})
     return rails
 
 
-@urldispatcher.register('categories', ['url'])
-def categories(url):
-    rails = _template_rails(url, api.content_lang())
-    self_list = [
-        {
-            'title': r['title'], 'url': json.dumps(r, separators=(',', ':')),
-            'action': 'listing', 'isFolder': 'True',
-        }
-        for r in rails
-    ]
-    directory.builder(self_list, content='videos')
+@plugin.route()
+def categories(template_id, title=None, **kwargs):
+    folder = plugin.Folder(title)
+    for rail in _template_rails(template_id):
+        folder.add_item(
+            label=rail['title'],
+            path=plugin.url_for(
+                listing,
+                template_id=template_id,
+                rail_id=rail['id'],
+                title=rail['title'],
+            ),
+        )
+    return folder
 
 
-def _vod_image(item, width=400):
-    cid = item.get('contentRef') or item.get('id') or ''
-    kind = 'tvshow' if (item.get('seriesRef') or cid.endswith('_E0')) else 'movie'
-    if not cid:
-        return ''
-    return api.image_url(kind, cid, 'HorizontalPoster', aspect='16x9', width=width)
+@plugin.route()
+@plugin.pagination
+def listing(template_id, rail_id, title=None, page=1, **kwargs):
+    data = api.rail_contents(template_id, rail_id, page=page, limit=36)
+    folder = plugin.Folder(title)
+    for item in _rail_items(data):
+        folder.add_items(item)
+    return folder, bool(data.get('hasNext'))
 
 
-@cache_function(30, 60)
-def _rail_items(template_id, rail_id, lang):
-    data = api.rail_contents(template_id, rail_id)
+def _rail_items(data):
     items = []
     for section in data.get('sections', []):
         for content in section.get('contents', []):
@@ -207,259 +261,304 @@ def _rail_items(template_id, rail_id, lang):
             plot = content.get('Description') or content.get('Synopsis') or ''
             year = content.get('Year')
             image = _vod_image(content)
+            art = _art(image) if image else {}
+            info = {'plot': plot, 'year': year}
+
             if kind == 'series':
                 items.append(
-                    {
-                        'title': title, 'url': json.dumps({'series': ref}, separators=(',', ':')),
-                        'image': image, 'fanart': image, 'plot': plot, 'year': year,
-                        'action': 'seasons', 'isFolder': 'True',
-                    }
+                    plugin.Item(
+                        label=title,
+                        path=plugin.url_for(seasons, series_ref=ref, title=title),
+                        art=art,
+                        info=dict(info, mediatype='tvshow'),
+                    )
                 )
             else:
                 items.append(
-                    {
-                        'title': title, 'url': json.dumps({'vod': cid}, separators=(',', ':')),
-                        'image': image, 'fanart': image, 'plot': plot, 'year': year,
-                        'action': 'play_vod',
-                        'isFolder': 'False', 'isPlayable': 'True',
-                    }
+                    plugin.Item(
+                        label=title,
+                        path=plugin.url_for(play_vod, vod_id=cid, title=title),
+                        art=art,
+                        info=dict(info, mediatype='movie'),
+                        playable=True,
+                    )
                 )
     return items
 
 
-@urldispatcher.register('listing', ['url'])
-def listing(url):
-    ref = json.loads(url)
-    items = _rail_items(ref['template'], ref['rail'], api.content_lang())
-    for i in items:
-        i.update({'cm': _bookmark_cm(i)})
-    directory.builder(items, content='videos')
-
-
-@cache_function(60, 60)
-def _seasons(series_ref, lang):
-    data = api.series_seasons(series_ref, locale=lang)
-    seasons = []
-    for s in data.get('series', []):
-        seasons.append(
-            {
-                'id': s.get('id'),
-                'title': s.get('Title') or 'Season {0}'.format(s.get('SeasonNumber', '')),
-                'plot': s.get('Description') or s.get('Synopsis') or '',
-                'image': api.image_url('series', s.get('seriesRef') or series_ref, 'VerticalPoster', aspect='2x3', width=320),
-            }
+@plugin.route()
+def seasons(series_ref, title=None, **kwargs):
+    folder = plugin.Folder(title)
+    data = api.series_seasons(series_ref)
+    seasons_data = data.get('series', [])
+    seasons_data.sort(
+        key=lambda row: str(
+            row.get('SeasonNumberNumeric') or row.get('SeasonNumber') or ''
         )
-    seasons.sort(key=lambda s: str(s['title']))
-    return seasons
+    )
+    for season_data in seasons_data:
+        season_title = season_data.get('Title') or 'Season {0}'.format(
+            season_data.get('SeasonNumber', '')
+        )
+        image = api.image_url(
+            'series',
+            season_data.get('seriesRef') or series_ref,
+            'VerticalPoster',
+            aspect='2x3',
+            width=320,
+        )
+        folder.add_item(
+            label=season_title,
+            path=plugin.url_for(
+                episodes,
+                season_ref=season_data.get('id'),
+                title=season_title,
+                series_title=title,
+            ),
+            art=_art(image),
+            info={
+                'plot': season_data.get('Description') or season_data.get('Synopsis') or '',
+                'tvshowtitle': title or '',
+                'mediatype': 'season',
+            },
+        )
+    return folder
 
 
-@urldispatcher.register('seasons', ['url'])
-def seasons(url):
-    series_ref = json.loads(url)['series']
-    items = [
-        {
-            'title': s['title'], 'url': json.dumps({'season': s['id'], 'series': series_ref}, separators=(',', ':')),
-            'image': s['image'], 'fanart': s['image'], 'plot': s['plot'],
-            'action': 'episodes', 'isFolder': 'True',
-        }
-        for s in _seasons(series_ref, api.content_lang())
-    ]
-    if not items:
-        items = [{'title': _i18n(30022), 'action': None}]
-    directory.builder(items, content='videos')
-
-
-@cache_function(30, 60)
-def _episodes(season_ref, lang):
-    data = api.season_episodes(season_ref, locale=lang)
-    items = []
-    for e in data.get('editorials', []):
-        url, drm = api.episode_to_stream(e)
-        if not url:
+@plugin.route()
+def episodes(season_ref, title=None, series_title=None, **kwargs):
+    folder = plugin.Folder(title)
+    for episode in api.season_episodes(season_ref).get('editorials', []):
+        stream_url, drm = api.episode_to_stream(episode)
+        if not stream_url:
             continue
-        num = e.get('EpisodeNumber') or e.get('episodeNumber')
-        title = e.get('Title') or e.get('title') or e.get('id')
-        label = 'E{0} - {1}'.format(num, title) if num else title
-        items.append(
-            {
-                'title': label,
-                'url': json.dumps({'url': url, 'drm': drm}, separators=(',', ':')),
-                'image': api.image_url('tvshow', e.get('id'), 'HorizontalPoster', aspect='16x9', width=400),
-                'plot': e.get('Description') or e.get('Synopsis') or '',
-                'action': 'play_live',
-                'isFolder': 'False', 'isPlayable': 'True',
-            }
+        episode_number = episode.get('EpisodeNumber') or episode.get('episodeNumber')
+        episode_title = episode.get('Title') or episode.get('title') or episode.get('id')
+        label = 'E{0} - {1}'.format(episode_number, episode_title) if episode_number else episode_title
+        folder.add_item(
+            label=label,
+            path=plugin.url_for(
+                play_live,
+                stream_url=stream_url,
+                drm=drm,
+                title=label,
+            ),
+            art=_art(
+                api.image_url(
+                    'tvshow',
+                    episode.get('id'),
+                    'HorizontalPoster',
+                    aspect='16x9',
+                    width=400,
+                )
+            ),
+            info={
+                'plot': episode.get('Description') or episode.get('Synopsis') or '',
+                'episode': episode_number,
+                'season': episode.get('SeasonNumber'),
+                'tvshowtitle': series_title or '',
+                'mediatype': 'episode',
+            },
+            playable=True,
         )
-    return items
+    return folder
 
 
-@urldispatcher.register('episodes', ['url'])
-def episodes(url):
-    season_ref = json.loads(url)['season']
-    items = _episodes(season_ref, api.content_lang())
-    if not items:
-        items = [{'title': _i18n(30022), 'action': None}]
-    for i in items:
-        i.update({'cm': _bookmark_cm(i)})
-    directory.builder(items, content='videos')
+@plugin.route()
+@plugin.search
+def search(query, page=1, **kwargs):
+    data = api.search(query, page=page, limit=18)
+    return _search_items(data), False
 
 
-@urldispatcher.register('search')
-def search():
-    import datetime
-
-    term = kodi.inputDialog(heading=_i18n(30013))
-    if not term:
-        return
-    data = api.search(term)
-    rails = data.get('rails') or (data.get('data') or {}).get('rails') or []
+def _search_items(data):
     items = []
+    rails = data.get('rails') or (data.get('data') or {}).get('rails') or []
     for rail in rails:
         for section in rail.get('sections', []):
             for content in section.get('contents', []):
-                item = _search_item(content, datetime)
+                item = _search_item(content)
                 if item is not None:
                     items.append(item)
-    if not items:
-        items = [{'title': _i18n(30022), 'action': None}]
-    for i in items:
-        i.update({'cm': _bookmark_cm(i)})
-    directory.builder(items, content='videos')
+    return items
 
 
-def _search_item(content, datetime):
+def _search_item(content):
     cid = content.get('contentRef') or content.get('id')
     if not cid:
         return None
     title = content.get('Title') or content.get('title') or cid
-    plot = content.get('Description') or content.get('description') or content.get('Synopsis') or content.get('synopsis') or ''
-    ctype = (content.get('contentType') or '').lower()
-    itype = (content.get('type') or '').lower()
+    plot = (
+        content.get('Description')
+        or content.get('description')
+        or content.get('Synopsis')
+        or content.get('synopsis')
+        or ''
+    )
+    content_type = (content.get('contentType') or '').lower()
+    item_type = (content.get('type') or '').lower()
+    image = _vod_image(content)
+    art = _art(image) if image else {}
 
-    if itype == 'stcu':
+    if item_type == 'stcu':
         channel = content.get('channel')
         start = content.get('start')
         end = content.get('end')
         try:
-            when = datetime.datetime.fromtimestamp(int(start), datetime.timezone.utc).strftime('%d/%m %H:%M')
+            when = datetime.datetime.fromtimestamp(
+                int(start),
+                datetime.timezone.utc,
+            ).strftime('%d/%m %H:%M')
         except (TypeError, ValueError):
             when = ''
         label = '{0} ({1})'.format(title, when) if when else title
-        return {
-            'title': label,
-            'url': json.dumps({'channel': channel, 'start': start, 'end': end}, separators=(',', ':')),
-            'image': api.channel_logo(channel) if channel else '',
-            'plot': plot, 'action': 'play_catchup',
-            'isFolder': 'False', 'isPlayable': 'True',
-        }
+        return plugin.Item(
+            label=label,
+            path=plugin.url_for(
+                play_catchup,
+                channel=channel,
+                start=start,
+                end=end,
+                title=label,
+            ),
+            art=art,
+            info={'plot': plot, 'mediatype': 'video'},
+            playable=True,
+        )
 
-    if cid.endswith('_E0') or ctype in ('series', 'season'):
+    if cid.endswith('_E0') or content_type in ('series', 'season'):
         ref = content.get('seriesRef') or (cid[:-3] if cid.endswith('_E0') else cid)
-        return {
-            'title': title, 'url': json.dumps({'series': ref}, separators=(',', ':')),
-            'image': _vod_image(content), 'plot': plot, 'action': 'seasons',
-            'isFolder': 'True',
-        }
+        return plugin.Item(
+            label=title,
+            path=plugin.url_for(seasons, series_ref=ref, title=title),
+            art=art,
+            info={'plot': plot, 'mediatype': 'tvshow'},
+        )
 
-    return {
-        'title': title, 'url': json.dumps({'vod': cid}, separators=(',', ':')),
-        'image': _vod_image(content), 'plot': plot, 'action': 'play_vod',
-        'isFolder': 'False', 'isPlayable': 'True',
-    }
-
-
-@urldispatcher.register('play_catchup', ['url'])
-def play_catchup(url):
-    import datetime
-
-    ref = json.loads(url)
-    stream_url, drm = _catchup_stream(ref.get('channel'), ref.get('start'), ref.get('end'), datetime)
-    if not stream_url:
-        kodi.infoDialog(_i18n(30022))
-        return
-    playback_url, content_token = _playout(stream_url, drm)
-    _resolve(playback_url, content_token)
+    return plugin.Item(
+        label=title,
+        path=plugin.url_for(play_vod, vod_id=cid, title=title),
+        art=art,
+        info={'plot': plot, 'mediatype': 'movie'},
+        playable=True,
+    )
 
 
-def _catchup_stream(channel_id, start, end, datetime):
+def _catchup_stream(channel_id, start, end):
     try:
-        begin = datetime.datetime.fromtimestamp(int(start), datetime.timezone.utc).strftime('%Y%m%dT%H%M%S')
-        finish = datetime.datetime.fromtimestamp(int(end), datetime.timezone.utc).strftime('%Y%m%dT%H%M%S')
+        begin = datetime.datetime.fromtimestamp(
+            int(start),
+            datetime.timezone.utc,
+        ).strftime('%Y%m%dT%H%M%S')
+        finish = datetime.datetime.fromtimestamp(
+            int(end),
+            datetime.timezone.utc,
+        ).strftime('%Y%m%dT%H%M%S')
     except (TypeError, ValueError):
         return None, None
-    for ch in _live_channels():
-        if ch['id'] == channel_id and ch.get('stcu'):
-            url = ch['stcu'].replace('{startTime}', begin).replace('{endTime}', finish)
-            return url, ch.get('drm')
-    for ch in _live_channels():
-        if ch['id'] == channel_id:
-            return ch.get('url'), ch.get('drm')
+    for channel in _live_channels():
+        if channel['id'] == channel_id and channel.get('stcu'):
+            url = channel['stcu'].replace('{startTime}', begin).replace('{endTime}', finish)
+            return url, channel.get('drm')
+    for channel in _live_channels():
+        if channel['id'] == channel_id:
+            return channel.get('url'), channel.get('drm')
     return None, None
 
 
-@cache_function(24, 60 * 60)
-def _playout(url, drm):
-    return api.resolve_stream(url, drm)
+@plugin.route()
+def play_catchup(channel, start, end, title=None, **kwargs):
+    stream_url, drm = _catchup_stream(channel, start, end)
+    if not stream_url:
+        raise RuntimeError(_.NO_VIDEOS)
+    playback_url, content_token = api.resolve_stream(stream_url, drm)
+    return _play_item(title or channel, playback_url, content_token)
 
 
-@urldispatcher.register('play_live', ['url'])
-def play_live(url):
-    ref = json.loads(url)
-    playback_url, content_token = _playout(ref['url'], ref.get('drm'))
-    _resolve(playback_url, content_token)
+@plugin.route()
+def play_live(stream_url, drm=None, title=None, **kwargs):
+    playback_url, content_token = api.resolve_stream(stream_url, drm)
+    return _play_item(title or _.LIVE, playback_url, content_token)
 
 
-@urldispatcher.register('play_vod', ['url'])
-def play_vod(url):
-    vod_id = json.loads(url)['vod']
+@plugin.route()
+def play_vod(vod_id, title=None, **kwargs):
     card = api.vod_mediacard(vod_id)
-    if isinstance(card, dict) and 'data' in card and isinstance(card['data'], dict):
+    if isinstance(card, dict) and isinstance(card.get('data'), dict):
         card = card['data']
     stream_url, drm = None, None
     media = card.get('media')
     if isinstance(media, list) and media:
         stream_url, drm = media[0].get('uri'), media[0].get('drmId')
     if not stream_url or 'example.com' in stream_url:
-        kodi.infoDialog(_i18n(30022))
-        return
-    playback_url, content_token = _playout(stream_url, drm)
-    _resolve(playback_url, content_token)
+        raise RuntimeError(_.NO_VIDEOS)
+    playback_url, content_token = api.resolve_stream(stream_url, drm)
+    return _play_item(title or vod_id, playback_url, content_token)
 
 
-def _widevine_available():
-    try:
-        cdm_dir = kodi.transPath('special://home/cdm')
-        for name in os.listdir(cdm_dir):
-            if 'widevine' in name.lower():
-                return True
-    except Exception:
-        pass
-    return False
+def _play_item(title, playback_url, content_token=None):
+    if not playback_url:
+        raise RuntimeError(_.NO_VIDEOS)
+
+    ia = None
+    headers = {}
+    if content_token:
+        manifest_type = 'mpd' if '.mpd' in playback_url else 'hls'
+        if not _ensure_widevine(manifest_type):
+            raise RuntimeError(_.WIDEVINE_REQUIRED)
+        headers = {
+            'nv-authorizations': content_token,
+            'nv-tenant-id': 'nagra',
+        }
+        ia = plugin.Widevine(
+            license_key=WIDEVINE_URL,
+            license_headers=headers,
+            manifest_type=manifest_type,
+            mimetype=(
+                'application/dash+xml'
+                if '.mpd' in playback_url
+                else 'application/vnd.apple.mpegurl'
+            ),
+        )
+
+    return plugin.Item(
+        label=title,
+        path=playback_url,
+        playable=True,
+        headers=headers,
+        inputstream=ia,
+        mimetype=(
+            'application/dash+xml'
+            if '.mpd' in playback_url
+            else 'application/vnd.apple.mpegurl'
+        ),
+        info={'mediatype': 'video'},
+    )
 
 
-def _ensure_widevine():
-    if _widevine_available():
-        return True
+def _ensure_widevine(manifest_type):
     try:
         import inputstreamhelper
-        return bool(inputstreamhelper.Helper('mpd', drm='com.widevine.alpha').check_inputstream())
-    except Exception:
-        pass
-    if kodi.yesnoDialog(_i18n(30066), heading=_i18n(30065)):
-        kodi.execute('InstallAddon(script.module.inputstreamhelper)')
-    return False
-
-
-def _resolve(playback_url, content_token=None):
-    dash = any(x in (playback_url or '') for x in ('.mpd', '.m3u8'))
-    if content_token:
-        if not _ensure_widevine():
-            return
-        licence_key = '{0}|nv-authorizations={1}&nv-tenant-id=nagra&Content-Type=application/octet-stream|R{{SSM}}|'.format(
-            WIDEVINE_URL, content_token
+    except ImportError as error:
+        xbmc.log(
+            'ERTflix: inputstreamhelper is unavailable: {0}'.format(error),
+            xbmc.LOGWARNING,
         )
-        directory.resolve(
-            playback_url, dash=dash, licence_type='com.widevine.alpha', licence_key=licence_key,
+        xbmcgui.Dialog().ok(_.WIDEVINE_REQUIRED, _.WIDEVINE_MISSING)
+        return False
+
+    try:
+        available = inputstreamhelper.Helper(
+            manifest_type,
+            drm='com.widevine.alpha',
+        ).check_inputstream()
+    except (OSError, RuntimeError, ValueError) as error:
+        xbmc.log(
+            'ERTflix: Widevine availability check failed: {0}'.format(error),
+            xbmc.LOGWARNING,
         )
-    else:
-        directory.resolve(playback_url, dash=dash)
+        available = False
+
+    if not available:
+        xbmcgui.Dialog().ok(_.WIDEVINE_REQUIRED, _.WIDEVINE_MISSING)
+    return bool(available)

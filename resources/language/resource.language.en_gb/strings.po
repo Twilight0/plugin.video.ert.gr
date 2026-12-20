@@ -277,7 +277,7 @@ msgid "Widevine CDM is required"
 msgstr ""
 
 msgctxt "#30066"
-msgid "This stream is DRM protected and the Widevine CDM is missing. Install the InputStream Helper addon to download it?"
+msgid "This stream is DRM protected and the Widevine CDM is unavailable on this device."
 msgstr ""
 
 msgctxt "#30067"
@@ -298,6 +298,26 @@ msgstr ""
 
 msgctxt "#30071"
 msgid "English"
+msgstr ""
+
+msgctxt "#30072"
+msgid "Next page"
+msgstr ""
+
+msgctxt "#30073"
+msgid "New search"
+msgstr ""
+
+msgctxt "#30074"
+msgid "Search for: {0}"
+msgstr ""
+
+msgctxt "#30075"
+msgid "No items available"
+msgstr ""
+
+msgctxt "#30076"
+msgid "Remove search"
 msgstr ""
 
 msgctxt "#30402"
