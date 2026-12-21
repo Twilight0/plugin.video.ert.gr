@@ -48,6 +48,10 @@ def _bookmark_cm(item):
     return [{'title': 30501, 'query': {'action': 'addBookmark', 'url': json.dumps(bookmark)}}]
 
 
+def _main_menu_cm():
+    return {'title': 30072, 'query': {'action': 'go_to_root'}}
+
+
 @urldispatcher.register('root')
 def root():
     menu = [
@@ -232,7 +236,13 @@ def listing(url):
     ref = json.loads(url)
     page = int(ref.get('page', 1))
     raw_items, has_next = _rail_items(ref['template'], ref['rail'], api.content_lang(), page)
-    items = [dict(i, cm=_bookmark_cm(i)) for i in raw_items]
+    multi_page = page > 1 or has_next
+    items = []
+    for raw in raw_items:
+        cm = _bookmark_cm(raw)
+        if multi_page:
+            cm.append(_main_menu_cm())
+        items.append(dict(raw, cm=cm))
     if has_next:
         next_ref = {'template': ref['template'], 'rail': ref['rail'], 'page': page + 1}
         items.append(
@@ -242,10 +252,13 @@ def listing(url):
                 'image': kodi.addonmedia('next.jpg'),
                 'action': 'listing',
                 'isFolder': 'True',
+                'cm': [_main_menu_cm()],
             }
         )
     if not items:
         items = [{'title': _i18n(30022), 'action': None}]
+        if multi_page:
+            items[0]['cm'] = [_main_menu_cm()]
     directory.builder(items, content='videos')
 
 
@@ -332,8 +345,12 @@ def _render_search(term, page=1):
                 item = _search_item(content, datetime)
                 if item is not None:
                     items.append(item)
+    multi_page = page > 1 or has_next
     for i in items:
-        i.update({'cm': _bookmark_cm(i)})
+        cm = _bookmark_cm(i)
+        if multi_page:
+            cm.append(_main_menu_cm())
+        i.update({'cm': cm})
     if has_next:
         next_ref = {'q': term, 'page': page + 1}
         items.append(
@@ -343,10 +360,13 @@ def _render_search(term, page=1):
                 'image': kodi.addonmedia('next.jpg'),
                 'action': 'search_page',
                 'isFolder': 'True',
+                'cm': [_main_menu_cm()],
             }
         )
     if not items:
         items = [{'title': _i18n(30022), 'action': None}]
+        if multi_page:
+            items[0]['cm'] = [_main_menu_cm()]
     directory.builder(items, content='videos')
 
 
@@ -501,3 +521,8 @@ def _resolve(playback_url, content_token=None):
         )
     else:
         directory.resolve(playback_url, dash=dash)
+
+
+@urldispatcher.register('go_to_root')
+def go_to_root():
+    directory.run_builtin(action='root', path_history='replace')
