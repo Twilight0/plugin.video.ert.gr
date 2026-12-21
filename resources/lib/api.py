@@ -182,10 +182,10 @@ def rail_contents(template_id, rail_id, parental=18, page=1, limit=36):
     )
 
 
-def btv_services():
+def btv_services(locale=None):
     return api_get(
         'metadata/delivery/ERT/btv/services',
-        {'filter': json.dumps({'locale': _lang_code()}, separators=(',', ':'))},
+        {'filter': json.dumps({'locale': locale or _lang_code()}, separators=(',', ':'))},
     )
 
 
