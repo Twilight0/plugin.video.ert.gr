@@ -162,32 +162,45 @@ def channel_logo(channel_id, width=400):
 # ---------------------------------------------------------------------------
 
 def hierarchy(parental=18):
-    return api_get('contentdelivery/v1/templateviews/hierarchy', {'parental': parental})
+    return api_get(
+        'contentdelivery/v1/templateviews/hierarchy',
+        {'lang': _lang_code(), 'parental': parental},
+    )
 
 
 def template_summary(template_id, parental=18):
     return api_get(
-        'contentdelivery/v1/templatesummary/{0}'.format(template_id), {'parental': parental}
+        'contentdelivery/v1/templatesummary/{0}'.format(template_id),
+        {'lang': _lang_code(), 'parental': parental},
     )
 
 
-def rail_contents(template_id, rail_id, parental=18):
+def rail_contents(template_id, rail_id, parental=18, page=1, limit=36):
     return api_get(
         'contentdelivery/v1/templateviews/{0}/rails/{1}'.format(template_id, rail_id),
-        {'parental': parental},
+        {'lang': _lang_code(), 'parental': parental, 'page': page, 'limit': limit},
     )
 
 
-def btv_services():
-    return api_get('metadata/delivery/ERT/btv/services')
+def btv_services(locale=None):
+    return api_get(
+        'metadata/delivery/ERT/btv/services',
+        {'filter': json.dumps({'locale': locale or _lang_code()}, separators=(',', ':'))},
+    )
 
 
 def epg_now(channel_csv):
-    return api_get('metadata/v1/epg/now', {'channel': channel_csv, 'next': True})
+    return api_get(
+        'metadata/v1/epg/now',
+        {'channel': channel_csv, 'next': True, 'lang': _lang_code()},
+    )
 
 
 def vod_mediacard(vod_id):
-    return api_get('metadata/v1/vod/{0}/mediacard'.format(vod_id), {'deviceType': 'SmartTV'})
+    return api_get(
+        'metadata/v1/vod/{0}/mediacard'.format(vod_id),
+        {'deviceType': 'SmartTV', 'lang': _lang_code()},
+    )
 
 
 def series_seasons(series_ref, locale=None):
@@ -222,7 +235,13 @@ def season_episodes(season_ref, locale=None, limit=300, offset=0):
 def search(q, page=1, limit=18, parental=18):
     return api_get(
         'contentdelivery/v1/templateviews/Search',
-        {'q': q, 'page': page, 'limit': limit, 'parental': parental},
+        {
+            'q': q,
+            'page': page,
+            'limit': limit,
+            'lang': _lang_code(),
+            'parental': parental,
+        },
     )
 
 

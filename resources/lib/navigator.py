@@ -48,6 +48,10 @@ def _bookmark_cm(item):
     return [{'title': 30501, 'query': {'action': 'addBookmark', 'url': json.dumps(bookmark)}}]
 
 
+def _main_menu_cm():
+    return {'title': 30072, 'query': {'action': 'go_to_root'}}
+
+
 @urldispatcher.register('root')
 def root():
     menu = [
@@ -97,8 +101,8 @@ def bookmarks_list():
 
 
 @cache_function(30, 60)
-def _live_channels():
-    data = api.btv_services()
+def _live_channels(lang):
+    data = api.btv_services(locale=lang)
     channels = []
     for service in data.get('services', []):
         editorial = service.get('editorial', {}) or {}
@@ -140,7 +144,7 @@ def _live_channels():
 @urldispatcher.register('live')
 def live():
     self_list = []
-    for ch in _live_channels():
+    for ch in _live_channels(api.content_lang()):
         self_list.append(
             {
                 'title': ch['name'],
@@ -194,8 +198,8 @@ def _vod_image(item, width=400):
 
 
 @cache_function(30, 60)
-def _rail_items(template_id, rail_id, lang):
-    data = api.rail_contents(template_id, rail_id)
+def _rail_items(template_id, rail_id, lang, page=1):
+    data = api.rail_contents(template_id, rail_id, page=page)
     items = []
     for section in data.get('sections', []):
         for content in section.get('contents', []):
@@ -224,15 +228,37 @@ def _rail_items(template_id, rail_id, lang):
                         'isFolder': 'False', 'isPlayable': 'True',
                     }
                 )
-    return items
+    return items, bool(data.get('hasNext'))
 
 
 @urldispatcher.register('listing', ['url'])
 def listing(url):
     ref = json.loads(url)
-    items = _rail_items(ref['template'], ref['rail'], api.content_lang())
-    for i in items:
-        i.update({'cm': _bookmark_cm(i)})
+    page = int(ref.get('page', 1))
+    raw_items, has_next = _rail_items(ref['template'], ref['rail'], api.content_lang(), page)
+    multi_page = page > 1 or has_next
+    items = []
+    for raw in raw_items:
+        cm = _bookmark_cm(raw)
+        if multi_page:
+            cm.append(_main_menu_cm())
+        items.append(dict(raw, cm=cm))
+    if has_next:
+        next_ref = {'template': ref['template'], 'rail': ref['rail'], 'page': page + 1}
+        items.append(
+            {
+                'title': _i18n(30500),
+                'url': json.dumps(next_ref, separators=(',', ':')),
+                'image': kodi.addonmedia('next.jpg'),
+                'action': 'listing',
+                'isFolder': 'True',
+                'cm': [_main_menu_cm()],
+            }
+        )
+    if not items:
+        items = [{'title': _i18n(30022), 'action': None}]
+        if multi_page:
+            items[0]['cm'] = [_main_menu_cm()]
     directory.builder(items, content='videos')
 
 
@@ -304,27 +330,58 @@ def episodes(url):
     directory.builder(items, content='videos')
 
 
-@urldispatcher.register('search')
-def search():
+def _render_search(term, page=1):
     import datetime
 
-    term = kodi.inputDialog(heading=_i18n(30013))
-    if not term:
-        return
-    data = api.search(term)
+    data = api.search(term, page=page)
     rails = data.get('rails') or (data.get('data') or {}).get('rails') or []
     items = []
+    has_next = False
     for rail in rails:
+        if rail.get('hasNext'):
+            has_next = True
         for section in rail.get('sections', []):
             for content in section.get('contents', []):
                 item = _search_item(content, datetime)
                 if item is not None:
                     items.append(item)
+    multi_page = page > 1 or has_next
+    for i in items:
+        cm = _bookmark_cm(i)
+        if multi_page:
+            cm.append(_main_menu_cm())
+        i.update({'cm': cm})
+    if has_next:
+        next_ref = {'q': term, 'page': page + 1}
+        items.append(
+            {
+                'title': _i18n(30500),
+                'url': json.dumps(next_ref, separators=(',', ':')),
+                'image': kodi.addonmedia('next.jpg'),
+                'action': 'search_page',
+                'isFolder': 'True',
+                'cm': [_main_menu_cm()],
+            }
+        )
     if not items:
         items = [{'title': _i18n(30022), 'action': None}]
-    for i in items:
-        i.update({'cm': _bookmark_cm(i)})
+        if multi_page:
+            items[0]['cm'] = [_main_menu_cm()]
     directory.builder(items, content='videos')
+
+
+@urldispatcher.register('search')
+def search():
+    term = kodi.inputDialog(heading=_i18n(30013))
+    if not term:
+        return
+    _render_search(term, page=1)
+
+
+@urldispatcher.register('search_page', ['url'])
+def search_page(url):
+    ref = json.loads(url)
+    _render_search(ref['q'], int(ref.get('page', 1)))
 
 
 def _search_item(content, datetime):
@@ -387,11 +444,12 @@ def _catchup_stream(channel_id, start, end, datetime):
         finish = datetime.datetime.fromtimestamp(int(end), datetime.timezone.utc).strftime('%Y%m%dT%H%M%S')
     except (TypeError, ValueError):
         return None, None
-    for ch in _live_channels():
+    channels = _live_channels(api.content_lang())
+    for ch in channels:
         if ch['id'] == channel_id and ch.get('stcu'):
             url = ch['stcu'].replace('{startTime}', begin).replace('{endTime}', finish)
             return url, ch.get('drm')
-    for ch in _live_channels():
+    for ch in channels:
         if ch['id'] == channel_id:
             return ch.get('url'), ch.get('drm')
     return None, None
@@ -463,3 +521,8 @@ def _resolve(playback_url, content_token=None):
         )
     else:
         directory.resolve(playback_url, dash=dash)
+
+
+@urldispatcher.register('go_to_root')
+def go_to_root():
+    directory.run_builtin(action='root', path_history='replace')

@@ -300,6 +300,10 @@ msgctxt "#30071"
 msgid "English"
 msgstr ""
 
+msgctxt "#30072"
+msgid "Main menu"
+msgstr ""
+
 msgctxt "#30402"
 msgid "Success"
 msgstr ""
